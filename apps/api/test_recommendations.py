@@ -267,5 +267,187 @@ class AccessControlTests(unittest.TestCase):
         )
 
 
+class _MemDocRef:
+    def __init__(self, store: dict[str, dict[str, object]], doc_id: str) -> None:
+        self._store = store
+        self.id = doc_id
+
+    def get(self) -> FakeDocument:
+        if self.id in self._store:
+            return FakeDocument(self.id, dict(self._store[self.id]))
+        doc = FakeDocument(self.id, {})
+        doc.exists = False
+        return doc
+
+    def set(self, data: dict[str, object]) -> None:
+        self._store[self.id] = dict(data)
+
+    def update(self, data: dict[str, object]) -> None:
+        target = self._store[self.id]
+        for key, value in data.items():
+            if "." in key:
+                parent, child = key.split(".", 1)
+                nested = dict(target.get(parent) or {})  # type: ignore[arg-type]
+                nested[child] = value
+                target[parent] = nested
+            else:
+                target[key] = value
+
+
+class _MemCollection:
+    def __init__(self, store: dict[str, dict[str, object]], name: str) -> None:
+        self._store = store
+        self._name = name
+        self._filters: list[tuple[str, str, object]] = []
+
+    def document(self, doc_id: str | None = None) -> _MemDocRef:
+        if doc_id is None:
+            doc_id = f"{self._name}-{len(self._store) + 1}"
+        return _MemDocRef(self._store, doc_id)
+
+    def where(self, filter=None, **_kwargs: object) -> "_MemCollection":
+        clone = _MemCollection(self._store, self._name)
+        clone._filters = list(self._filters)
+        if filter is not None:
+            clone._filters.append((filter.field_path, filter.op_string, filter.value))
+        return clone
+
+    def stream(self) -> list[FakeDocument]:
+        results: list[FakeDocument] = []
+        for doc_id, data in self._store.items():
+            matched = True
+            for field, op, val in self._filters:
+                cur = data.get(field)
+                if op == "==" and cur != val:
+                    matched = False
+                elif op == "array_contains" and (not isinstance(cur, list) or val not in cur):
+                    matched = False
+            if matched:
+                results.append(FakeDocument(doc_id, dict(data)))
+        return results
+
+
+class _MemFirestore:
+    def __init__(self) -> None:
+        self.collections: dict[str, dict[str, dict[str, object]]] = {
+            "crops": {
+                "tomate-saladette": {
+                    "name": "Tomate Saladette",
+                    "icon": "🍅",
+                    "thresholds": {
+                        "temperature": {"min": 18, "max": 27, "minLetal": 2, "maxCrit": 32},
+                        "humidity": {"min": 60, "max": 80},
+                    },
+                }
+            },
+            "farms": {
+                "farm-1": {
+                    "name": "Finca Norte",
+                    "location": "Valle",
+                    "userId": "manager-1",
+                    "plots": [
+                        {
+                            "id": "plot-1",
+                            "name": "Parcela A",
+                            "cropId": "tomate-saladette",
+                            "cropType": "Tomate Saladette",
+                            "cropIcon": "🍅",
+                            "thresholds": {
+                                "temperature": {"min": 18, "max": 27, "minLetal": 2, "maxCrit": 32},
+                                "humidity": {"min": 60, "max": 80},
+                            },
+                        }
+                    ],
+                }
+            },
+            "users": {
+                "manager-1": {"role": "Gerente", "displayName": "Ana Gerente"},
+                "worker-1": {
+                    "role": "Trabajador",
+                    "displayName": "Luis Campo",
+                    "email": "luis@agropulse.test",
+                    "farmIds": ["farm-1"],
+                    "plotAssignments": {"farm-1": ["plot-1"]},
+                },
+            },
+            "measurements": {},
+            "alerts": {},
+            "tasks": {},
+        }
+
+    def collection(self, name: str) -> _MemCollection:
+        return _MemCollection(self.collections.setdefault(name, {}), name)
+
+
+class DashboardAlertTaskTests(unittest.TestCase):
+    def test_alert_assignment_and_auto_resolve_on_stable_measurement(self) -> None:
+        db = _MemFirestore()
+
+        # 1. Worker logs critical low humidity -> creates active alert
+        app.dependency_overrides[get_current_user_id] = lambda: "worker-1"
+        app.dependency_overrides[get_current_user_role] = lambda: "Trabajador"
+        app.dependency_overrides[get_firestore] = lambda: db
+        try:
+            with TestClient(app) as client:
+                res = client.post(
+                    "/api/farms/farm-1/plots/plot-1/measurements",
+                    json={
+                        "date": "2026-11-28T10:00:00",
+                        "humidity": 35,
+                        "temperature": 22,
+                        "situation": "Suelo seco",
+                        "notes": "",
+                    },
+                )
+                self.assertEqual(res.status_code, 201)
+
+                # 2. Manager sees active alert and assigns it to worker-1
+                app.dependency_overrides[get_current_user_id] = lambda: "manager-1"
+                app.dependency_overrides[get_current_user_role] = lambda: "Gerente"
+                mgr_res = client.get("/api/dashboard/manager")
+                self.assertEqual(mgr_res.status_code, 200)
+                active_alerts = mgr_res.json()["activeAlerts"]
+                self.assertEqual(len(active_alerts), 1)
+                alert_id = active_alerts[0]["id"]
+
+                assign_res = client.post(
+                    f"/api/alerts/{alert_id}/assign",
+                    json={"workerId": "worker-1"},
+                )
+                self.assertEqual(assign_res.status_code, 200)
+                self.assertEqual(assign_res.json()["task"]["status"], "pending")
+
+                # 3. Worker logs stable measurement -> alert & task auto-resolve
+                app.dependency_overrides[get_current_user_id] = lambda: "worker-1"
+                app.dependency_overrides[get_current_user_role] = lambda: "Trabajador"
+                stable_res = client.post(
+                    "/api/farms/farm-1/plots/plot-1/measurements",
+                    json={
+                        "date": "2026-11-28T12:00:00",
+                        "humidity": 70,
+                        "temperature": 22,
+                        "situation": "Condición estable",
+                        "notes": "Riego completado",
+                    },
+                )
+                self.assertEqual(stable_res.status_code, 201)
+
+                worker_dash = client.get("/api/dashboard/worker")
+                self.assertEqual(worker_dash.status_code, 200)
+                payload = worker_dash.json()
+                self.assertEqual(len(payload["activeAlerts"]), 0)
+                self.assertEqual(len(payload["tasks"]), 1)
+                self.assertEqual(payload["tasks"][0]["status"], "resolved")
+
+                app.dependency_overrides[get_current_user_id] = lambda: "manager-1"
+                app.dependency_overrides[get_current_user_role] = lambda: "Gerente"
+                mgr_after = client.get("/api/dashboard/manager")
+                self.assertEqual(mgr_after.status_code, 200)
+                self.assertEqual(len(mgr_after.json()["tasks"]), 1)
+                self.assertEqual(mgr_after.json()["tasks"][0]["status"], "resolved")
+        finally:
+            app.dependency_overrides.clear()
+
+
 if __name__ == "__main__":
     unittest.main()
