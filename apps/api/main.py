@@ -292,6 +292,14 @@ class AlertAssignInput(BaseModel):
 class MeasurementInput(MeasurementValues):
     date: str = Field(min_length=1)
     notes: str = Field(default="", max_length=1000)
+    complete_task_ids: list[str] = Field(default_factory=list, alias="completeTaskIds")
+
+    @field_validator("complete_task_ids")
+    @classmethod
+    def unique_task_ids(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("No se puede marcar dos veces la misma tarea.")
+        return value
 
     @field_validator("date")
     @classmethod
@@ -955,6 +963,30 @@ def create_measurement(
     db: Any = Depends(get_firestore),
 ) -> dict[str, Any]:
     farm, plot = _get_accessible_plot(db, farm_id, plot_id, user_id, role)
+    tasks_to_complete = []
+    if measurement.complete_task_ids:
+        if role != "Trabajador":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo el trabajador asignado puede completar estas tareas.",
+            )
+        for task_id in measurement.complete_task_ids:
+            task_ref = db.collection("tasks").document(task_id)
+            task_snap = task_ref.get()
+            task = task_snap.to_dict() or {}
+            if (
+                not task_snap.exists
+                or task.get("workerId") != user_id
+                or task.get("farmId") != farm_id
+                or task.get("plotId") != plot_id
+                or task.get("status") != "pending"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="No se encontró una tarea pendiente asignada a esta parcela.",
+                )
+            tasks_to_complete.append(task_ref)
+
     crop_id = plot.get("cropId")
     if not isinstance(crop_id, str):
         raise HTTPException(
@@ -1004,6 +1036,16 @@ def create_measurement(
     }
     measurement_ref = db.collection("measurements").document()
     measurement_ref.set(measurement_data)
+    resolved_at = datetime.now(timezone.utc).isoformat()
+    for task_ref in tasks_to_complete:
+        task_ref.update(
+            {
+                "status": "resolved",
+                "updatedAt": resolved_at,
+                "resolvedAt": resolved_at,
+                "resolvedByMeasurementId": measurement_ref.id,
+            }
+        )
     _sync_plot_alert_and_tasks(
         db=db,
         farm=farm,
@@ -1130,7 +1172,7 @@ def _sync_plot_alert_and_tasks(
     measurement_id: str,
     recommendation: Recommendation,
 ) -> None:
-    """Keep active alerts and linked worker tasks in sync with plot stability."""
+    """Keep active alerts in sync with plot stability."""
     now = datetime.now(timezone.utc).isoformat()
     farm_id = farm["id"]
     plot_id = plot["id"]
@@ -1156,22 +1198,6 @@ def _sync_plot_alert_and_tasks(
                     "resolvedByMeasurementId": measurement_id,
                 }
             )
-        farm_tasks = (
-            db.collection("tasks")
-            .where(filter=FieldFilter("farmId", "==", farm_id))
-            .stream()
-        )
-        for task_snap in farm_tasks:
-            task = task_snap.to_dict() or {}
-            if task.get("plotId") == plot_id and task.get("status") == "pending":
-                db.collection("tasks").document(task_snap.id).update(
-                    {
-                        "status": "resolved",
-                        "updatedAt": now,
-                        "resolvedAt": now,
-                        "resolvedByMeasurementId": measurement_id,
-                    }
-                )
         return
 
     alert_payload = {
@@ -1383,7 +1409,11 @@ def get_worker_dashboard(
         farm_alerts = _ensure_legacy_alerts(db, farm, farm_measurements, farm_alerts)
 
         for alert in farm_alerts:
-            if alert.get("status") == "active" and alert.get("plotId") in assigned_plot_ids:
+            if (
+                alert.get("status") == "active"
+                and alert.get("plotId") in assigned_plot_ids
+                and alert.get("assignedWorkerId") == user_id
+            ):
                 active_alerts.append(alert)
 
         for plot in assigned_plots:

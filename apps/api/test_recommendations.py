@@ -380,7 +380,7 @@ class _MemFirestore:
 
 
 class DashboardAlertTaskTests(unittest.TestCase):
-    def test_alert_assignment_and_auto_resolve_on_stable_measurement(self) -> None:
+    def test_task_requires_explicit_completion_and_only_assigned_alerts_are_visible(self) -> None:
         db = _MemFirestore()
 
         # 1. Worker logs critical low humidity -> creates active alert
@@ -416,8 +416,45 @@ class DashboardAlertTaskTests(unittest.TestCase):
                 )
                 self.assertEqual(assign_res.status_code, 200)
                 self.assertEqual(assign_res.json()["task"]["status"], "pending")
+                task_id = assign_res.json()["task"]["id"]
 
-                # 3. Worker logs stable measurement -> alert & task auto-resolve
+                db.collection("alerts").document("unassigned-alert").set(
+                    {
+                        "farmId": "farm-1",
+                        "plotId": "plot-1",
+                        "status": "active",
+                        "assignedWorkerId": None,
+                    }
+                )
+                worker_dash = client.get("/api/dashboard/worker")
+                self.assertEqual(worker_dash.status_code, 200)
+                self.assertEqual(
+                    [alert["id"] for alert in worker_dash.json()["activeAlerts"]],
+                    [alert_id],
+                )
+
+                db.collection("tasks").document("foreign-task").set(
+                    {
+                        "workerId": "worker-2",
+                        "farmId": "farm-2",
+                        "plotId": "plot-1",
+                        "status": "pending",
+                    }
+                )
+                forbidden_task_res = client.post(
+                    "/api/farms/farm-1/plots/plot-1/measurements",
+                    json={
+                        "date": "2026-11-28T11:00:00",
+                        "humidity": 70,
+                        "temperature": 22,
+                        "situation": "Condición estable",
+                        "notes": "",
+                        "completeTaskIds": ["foreign-task"],
+                    },
+                )
+                self.assertEqual(forbidden_task_res.status_code, 404)
+
+                # Stable measurements resolve alerts, but tasks need explicit confirmation.
                 app.dependency_overrides[get_current_user_id] = lambda: "worker-1"
                 app.dependency_overrides[get_current_user_role] = lambda: "Trabajador"
                 stable_res = client.post(
@@ -437,7 +474,20 @@ class DashboardAlertTaskTests(unittest.TestCase):
                 payload = worker_dash.json()
                 self.assertEqual(len(payload["activeAlerts"]), 0)
                 self.assertEqual(len(payload["tasks"]), 1)
-                self.assertEqual(payload["tasks"][0]["status"], "resolved")
+                self.assertEqual(payload["tasks"][0]["status"], "pending")
+
+                completed_res = client.post(
+                    "/api/farms/farm-1/plots/plot-1/measurements",
+                    json={
+                        "date": "2026-11-28T13:00:00",
+                        "humidity": 70,
+                        "temperature": 22,
+                        "situation": "Condición estable",
+                        "notes": "Tarea confirmada",
+                        "completeTaskIds": [task_id],
+                    },
+                )
+                self.assertEqual(completed_res.status_code, 201)
 
                 app.dependency_overrides[get_current_user_id] = lambda: "manager-1"
                 app.dependency_overrides[get_current_user_role] = lambda: "Gerente"

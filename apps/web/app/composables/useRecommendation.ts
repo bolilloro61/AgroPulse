@@ -229,6 +229,7 @@ export const useRecommendation = () => {
         temperature: number
         situation: string
         notes: string
+        completeTaskIds?: string[]
       }
     ) =>
       request<Measurement>(

@@ -103,7 +103,7 @@
         </div>
 
         <p class="text-[11px] text-slate-500">
-          Las tareas pendientes se resuelven automáticamente cuando registras una medición con estado <strong>estable</strong> en la parcela.
+          Al registrar una medición en la parcela, puedes marcar las tareas que ya solucionaste.
         </p>
 
         <div v-if="visibleTasks.length === 0" class="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-sm text-slate-400">
