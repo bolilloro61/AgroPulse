@@ -80,6 +80,71 @@ export interface FarmWorker {
   plotIds: string[]
 }
 
+export interface AlertItem {
+  id: string
+  farmId: string
+  farmName: string
+  plotId: string
+  plotName: string
+  status: 'active' | 'resolved'
+  tipo: RecommendationResult['tipo']
+  nivel: string
+  accion: string
+  explicacion: string
+  measurementId: string
+  assignedWorkerId: string | null
+  assignedWorkerName: string | null
+  taskId: string | null
+  createdAt: string
+  updatedAt: string
+  resolvedAt: string | null
+}
+
+export interface TaskItem {
+  id: string
+  farmId: string
+  farmName: string
+  plotId: string
+  plotName: string
+  workerId: string
+  workerName: string
+  alertId: string
+  title: string
+  description: string
+  status: 'pending' | 'resolved'
+  createdAt: string
+  updatedAt: string
+  resolvedAt: string | null
+  resolvedByMeasurementId: string | null
+}
+
+export interface ManagerWorkerSummary {
+  uid: string
+  email: string
+  displayName: string
+  farmIds: string[]
+  plotAssignments: Record<string, string[]>
+  pendingTasksCount: number
+  resolvedTasksCount: number
+}
+
+export interface WorkerDashboardData {
+  farms: Farm[]
+  activeAlerts: AlertItem[]
+  tasks: TaskItem[]
+  measurementsByPlot: Record<string, Measurement[]>
+  ownMeasurements: Measurement[]
+}
+
+export interface ManagerDashboardData {
+  farms: Farm[]
+  activeAlerts: AlertItem[]
+  workers: ManagerWorkerSummary[]
+  tasks: TaskItem[]
+  measurementsByPlot: Record<string, Measurement[]>
+  recentMeasurements: Measurement[]
+}
+
 interface ApiRequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   body?: Record<string, unknown>
@@ -164,6 +229,7 @@ export const useRecommendation = () => {
         temperature: number
         situation: string
         notes: string
+        completeTaskIds?: string[]
       }
     ) =>
       request<Measurement>(
@@ -210,6 +276,15 @@ export const useRecommendation = () => {
       request<{ deleted: boolean }>(
         `/farms/${encodeURIComponent(farmId)}`,
         { method: 'DELETE', authenticated: true }
+      ),
+    getWorkerDashboard: () =>
+      request<WorkerDashboardData>('/dashboard/worker', { authenticated: true }),
+    getManagerDashboard: () =>
+      request<ManagerDashboardData>('/dashboard/manager', { authenticated: true }),
+    assignAlertToWorker: (alertId: string, workerId: string) =>
+      request<{ alert: AlertItem; task: TaskItem }>(
+        `/alerts/${encodeURIComponent(alertId)}/assign`,
+        { method: 'POST', body: { workerId }, authenticated: true }
       )
   }
 }

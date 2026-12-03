@@ -283,9 +283,23 @@ class PlotInput(BaseModel):
         return value
 
 
+class AlertAssignInput(BaseModel):
+    worker_id: str = Field(alias="workerId", min_length=1)
+    title: str | None = Field(default=None, max_length=140)
+    description: str | None = Field(default=None, max_length=500)
+
+
 class MeasurementInput(MeasurementValues):
     date: str = Field(min_length=1)
     notes: str = Field(default="", max_length=1000)
+    complete_task_ids: list[str] = Field(default_factory=list, alias="completeTaskIds")
+
+    @field_validator("complete_task_ids")
+    @classmethod
+    def unique_task_ids(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("No se puede marcar dos veces la misma tarea.")
+        return value
 
     @field_validator("date")
     @classmethod
@@ -949,6 +963,30 @@ def create_measurement(
     db: Any = Depends(get_firestore),
 ) -> dict[str, Any]:
     farm, plot = _get_accessible_plot(db, farm_id, plot_id, user_id, role)
+    tasks_to_complete = []
+    if measurement.complete_task_ids:
+        if role != "Trabajador":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo el trabajador asignado puede completar estas tareas.",
+            )
+        for task_id in measurement.complete_task_ids:
+            task_ref = db.collection("tasks").document(task_id)
+            task_snap = task_ref.get()
+            task = task_snap.to_dict() or {}
+            if (
+                not task_snap.exists
+                or task.get("workerId") != user_id
+                or task.get("farmId") != farm_id
+                or task.get("plotId") != plot_id
+                or task.get("status") != "pending"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="No se encontró una tarea pendiente asignada a esta parcela.",
+                )
+            tasks_to_complete.append(task_ref)
+
     crop_id = plot.get("cropId")
     if not isinstance(crop_id, str):
         raise HTTPException(
@@ -998,6 +1036,23 @@ def create_measurement(
     }
     measurement_ref = db.collection("measurements").document()
     measurement_ref.set(measurement_data)
+    resolved_at = datetime.now(timezone.utc).isoformat()
+    for task_ref in tasks_to_complete:
+        task_ref.update(
+            {
+                "status": "resolved",
+                "updatedAt": resolved_at,
+                "resolvedAt": resolved_at,
+                "resolvedByMeasurementId": measurement_ref.id,
+            }
+        )
+    _sync_plot_alert_and_tasks(
+        db=db,
+        farm=farm,
+        plot=plot,
+        measurement_id=measurement_ref.id,
+        recommendation=recommendation,
+    )
     return {"id": measurement_ref.id, **measurement_data}
 
 
@@ -1075,6 +1130,13 @@ def update_measurement(
         "createdAt": existing.get("createdAt", datetime.now(timezone.utc).isoformat()),
     }
     measurement_ref.set(measurement_data)
+    _sync_plot_alert_and_tasks(
+        db=db,
+        farm=farm,
+        plot=plot,
+        measurement_id=measurement_id,
+        recommendation=recommendation,
+    )
     return {"id": measurement_id, **measurement_data}
 
 
@@ -1101,6 +1163,383 @@ def delete_measurement(
     _get_owned_farm(db, measurement["farmId"], user_id)
     measurement_ref.delete()
     return {"deleted": True}
+
+
+def _sync_plot_alert_and_tasks(
+    db: Any,
+    farm: dict[str, Any],
+    plot: dict[str, Any],
+    measurement_id: str,
+    recommendation: Recommendation,
+) -> None:
+    """Keep active alerts in sync with plot stability."""
+    now = datetime.now(timezone.utc).isoformat()
+    farm_id = farm["id"]
+    plot_id = plot["id"]
+    farm_alerts = [
+        (snap.id, snap.to_dict() or {})
+        for snap in db.collection("alerts")
+        .where(filter=FieldFilter("farmId", "==", farm_id))
+        .stream()
+    ]
+    active_plot_alerts = [
+        (alert_id, data)
+        for alert_id, data in farm_alerts
+        if data.get("plotId") == plot_id and data.get("status") == "active"
+    ]
+
+    if recommendation.tipo == "optimo":
+        for alert_id, _ in active_plot_alerts:
+            db.collection("alerts").document(alert_id).update(
+                {
+                    "status": "resolved",
+                    "updatedAt": now,
+                    "resolvedAt": now,
+                    "resolvedByMeasurementId": measurement_id,
+                }
+            )
+        return
+
+    alert_payload = {
+        "farmId": farm_id,
+        "farmName": farm["name"],
+        "plotId": plot_id,
+        "plotName": plot["name"],
+        "status": "active",
+        "tipo": recommendation.tipo,
+        "nivel": recommendation.nivel,
+        "accion": recommendation.accion,
+        "explicacion": recommendation.explicacion,
+        "measurementId": measurement_id,
+        "updatedAt": now,
+    }
+    if active_plot_alerts:
+        alert_id, _ = active_plot_alerts[0]
+        db.collection("alerts").document(alert_id).update(alert_payload)
+    else:
+        db.collection("alerts").document().set(
+            {
+                **alert_payload,
+                "assignedWorkerId": None,
+                "assignedWorkerName": None,
+                "taskId": None,
+                "createdAt": now,
+                "resolvedAt": None,
+                "resolvedByMeasurementId": None,
+            }
+        )
+
+
+def _load_farm_measurements(
+    db: Any, farm_id: str
+) -> list[dict[str, Any]]:
+    snapshots = (
+        db.collection("measurements")
+        .where(filter=FieldFilter("farmId", "==", farm_id))
+        .stream()
+    )
+    items = [{"id": snap.id, **(snap.to_dict() or {})} for snap in snapshots]
+    return sorted(
+        items,
+        key=lambda item: (str(item.get("date", "")), str(item.get("createdAt", ""))),
+        reverse=True,
+    )
+
+
+def _ensure_legacy_alerts(
+    db: Any,
+    farm: dict[str, Any],
+    farm_measurements: list[dict[str, Any]],
+    existing_alerts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Backfill active alert once if a plot has legacy non-optimal measurements and no alert history."""
+    plots_with_history = {a.get("plotId") for a in existing_alerts}
+    created = False
+    for plot in farm.get("plots", []):
+        plot_id = plot["id"]
+        if plot_id in plots_with_history:
+            continue
+        latest = next(
+            (m for m in farm_measurements if m.get("plotId") == plot_id),
+            None,
+        )
+        if not latest:
+            continue
+        rec_data = latest.get("recommendation") or {}
+        if rec_data.get("tipo") and rec_data.get("tipo") != "optimo":
+            try:
+                rec = Recommendation.model_validate(rec_data)
+            except ValidationError:
+                continue
+            _sync_plot_alert_and_tasks(db, farm, plot, latest["id"], rec)
+            created = True
+    if not created:
+        return existing_alerts
+    return [
+        {"id": snap.id, **(snap.to_dict() or {})}
+        for snap in db.collection("alerts")
+        .where(filter=FieldFilter("farmId", "==", farm["id"]))
+        .stream()
+    ]
+
+
+@app.post("/api/alerts/{alert_id}/assign", status_code=status.HTTP_200_OK)
+def assign_alert_to_worker(
+    alert_id: str,
+    payload: AlertAssignInput,
+    user_id: str = Depends(get_current_user_id),
+    role: str = Depends(get_current_user_role),
+    db: Any = Depends(get_firestore),
+) -> dict[str, Any]:
+    _require_manager(role)
+    alert_ref = db.collection("alerts").document(alert_id)
+    alert_snap = alert_ref.get()
+    alert = alert_snap.to_dict() or {}
+    if not alert_snap.exists or alert.get("status") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró la alerta activa solicitada.",
+        )
+
+    farm_id = str(alert.get("farmId", ""))
+    plot_id = str(alert.get("plotId", ""))
+    farm = _get_owned_farm(db, farm_id, user_id)
+
+    worker_ref = db.collection("users").document(payload.worker_id)
+    worker_snap = worker_ref.get()
+    worker = worker_snap.to_dict() or {}
+    if (
+        not worker_snap.exists
+        or worker.get("role") != "Trabajador"
+        or farm_id not in worker.get("farmIds", [])
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró el trabajador en esta finca.",
+        )
+
+    # Ensure the worker is assigned to the plot so they can inspect it and log measurements.
+    assigned_plots = list((worker.get("plotAssignments") or {}).get(farm_id, []))
+    if plot_id and plot_id not in assigned_plots:
+        assigned_plots.append(plot_id)
+        worker_ref.update({f"plotAssignments.{farm_id}": assigned_plots})
+
+    worker_name = (
+        worker.get("displayName")
+        or str(worker.get("email", "")).split("@", 1)[0]
+        or payload.worker_id
+    )
+    now = datetime.now(timezone.utc).isoformat()
+    task_title = (payload.title or "").strip() or f"{alert.get('nivel', 'Alerta')} · {alert.get('plotName', 'Parcela')}"
+    task_desc = (payload.description or "").strip() or str(alert.get("accion", ""))
+
+    existing_task_id = alert.get("taskId")
+    task_data = {
+        "farmId": farm_id,
+        "farmName": farm["name"],
+        "plotId": plot_id,
+        "plotName": alert.get("plotName", ""),
+        "workerId": payload.worker_id,
+        "workerName": worker_name,
+        "alertId": alert_id,
+        "title": task_title,
+        "description": task_desc,
+        "status": "pending",
+        "updatedAt": now,
+    }
+    if existing_task_id:
+        task_ref = db.collection("tasks").document(existing_task_id)
+        task_ref.update(task_data)
+        task_id = existing_task_id
+    else:
+        task_ref = db.collection("tasks").document()
+        task_ref.set({**task_data, "createdAt": now, "resolvedAt": None, "resolvedByMeasurementId": None})
+        task_id = task_ref.id
+
+    alert_ref.update(
+        {
+            "assignedWorkerId": payload.worker_id,
+            "assignedWorkerName": worker_name,
+            "taskId": task_id,
+            "updatedAt": now,
+        }
+    )
+    updated_alert = alert_ref.get().to_dict() or {}
+    updated_task = db.collection("tasks").document(task_id).get().to_dict() or {}
+    return {
+        "alert": {"id": alert_id, **updated_alert},
+        "task": {"id": task_id, **updated_task},
+    }
+
+
+@app.get("/api/dashboard/worker")
+def get_worker_dashboard(
+    user_id: str = Depends(get_current_user_id),
+    role: str = Depends(get_current_user_role),
+    db: Any = Depends(get_firestore),
+) -> dict[str, Any]:
+    profile = _get_user_profile(db, user_id)
+    farm_ids = profile.get("farmIds", [])
+    assignments = profile.get("plotAssignments", {})
+    crops_by_name = {crop.name: crop for crop in _list_crops(db)}
+
+    assigned_farms: list[dict[str, Any]] = []
+    active_alerts: list[dict[str, Any]] = []
+    measurements_by_plot: dict[str, list[dict[str, Any]]] = {}
+    own_measurements: list[dict[str, Any]] = []
+
+    for farm_id in farm_ids:
+        snap = db.collection("farms").document(farm_id).get()
+        if not snap.exists:
+            continue
+        farm = _farm_from_snapshot(snap, crops_by_name)
+        assigned_plot_ids = set(assignments.get(farm_id, []))
+        assigned_plots = [p for p in farm["plots"] if p["id"] in assigned_plot_ids]
+        if not assigned_plots:
+            continue
+        assigned_farms.append({**farm, "plots": assigned_plots})
+
+        farm_measurements = _load_farm_measurements(db, farm_id)
+        farm_alerts = [
+            {"id": a.id, **(a.to_dict() or {})}
+            for a in db.collection("alerts")
+            .where(filter=FieldFilter("farmId", "==", farm_id))
+            .stream()
+        ]
+        farm_alerts = _ensure_legacy_alerts(db, farm, farm_measurements, farm_alerts)
+
+        for alert in farm_alerts:
+            if (
+                alert.get("status") == "active"
+                and alert.get("plotId") in assigned_plot_ids
+                and alert.get("assignedWorkerId") == user_id
+            ):
+                active_alerts.append(alert)
+
+        for plot in assigned_plots:
+            pid = plot["id"]
+            measurements_by_plot[pid] = [m for m in farm_measurements if m.get("plotId") == pid]
+
+        for m in farm_measurements:
+            if m.get("createdById", m.get("userId")) == user_id:
+                own_measurements.append(m)
+
+    own_measurements.sort(
+        key=lambda item: (str(item.get("date", "")), str(item.get("createdAt", ""))),
+        reverse=True,
+    )
+
+    tasks = [
+        {"id": t.id, **(t.to_dict() or {})}
+        for t in db.collection("tasks")
+        .where(filter=FieldFilter("workerId", "==", user_id))
+        .stream()
+    ]
+    tasks.sort(key=lambda item: str(item.get("updatedAt", "")), reverse=True)
+
+    return {
+        "farms": assigned_farms,
+        "activeAlerts": active_alerts,
+        "tasks": tasks,
+        "measurementsByPlot": measurements_by_plot,
+        "ownMeasurements": own_measurements[:20],
+    }
+
+
+@app.get("/api/dashboard/manager")
+def get_manager_dashboard(
+    user_id: str = Depends(get_current_user_id),
+    role: str = Depends(get_current_user_role),
+    db: Any = Depends(get_firestore),
+) -> dict[str, Any]:
+    _require_manager(role)
+    crops_by_name = {crop.name: crop for crop in _list_crops(db)}
+    farm_snaps = (
+        db.collection("farms")
+        .where(filter=FieldFilter("userId", "==", user_id))
+        .stream()
+    )
+    farms = sorted(
+        [_farm_from_snapshot(s, crops_by_name) for s in farm_snaps if s.exists],
+        key=lambda f: str(f.get("name", "")).casefold(),
+    )
+
+    active_alerts: list[dict[str, Any]] = []
+    measurements_by_plot: dict[str, list[dict[str, Any]]] = {}
+    recent_measurements: list[dict[str, Any]] = []
+    workers_map: dict[str, dict[str, Any]] = {}
+    tasks_by_worker: dict[str, dict[str, int]] = {}
+    tasks: list[dict[str, Any]] = []
+
+    for farm in farms:
+        farm_id = farm["id"]
+        farm_measurements = _load_farm_measurements(db, farm_id)
+        recent_measurements.extend(farm_measurements)
+        for plot in farm.get("plots", []):
+            pid = plot["id"]
+            measurements_by_plot[pid] = [m for m in farm_measurements if m.get("plotId") == pid]
+
+        farm_alerts = [
+            {"id": a.id, **(a.to_dict() or {})}
+            for a in db.collection("alerts")
+            .where(filter=FieldFilter("farmId", "==", farm_id))
+            .stream()
+        ]
+        farm_alerts = _ensure_legacy_alerts(db, farm, farm_measurements, farm_alerts)
+        active_alerts.extend([a for a in farm_alerts if a.get("status") == "active"])
+
+        for t_snap in db.collection("tasks").where(filter=FieldFilter("farmId", "==", farm_id)).stream():
+            t = t_snap.to_dict() or {}
+            tasks.append({"id": t_snap.id, **t})
+            wid = str(t.get("workerId", ""))
+            if not wid:
+                continue
+            counts = tasks_by_worker.setdefault(wid, {"pending": 0, "resolved": 0})
+            if t.get("status") == "resolved":
+                counts["resolved"] += 1
+            else:
+                counts["pending"] += 1
+
+        for w_snap in db.collection("users").where(filter=FieldFilter("farmIds", "array_contains", farm_id)).stream():
+            w = w_snap.to_dict() or {}
+            if w.get("role") != "Trabajador":
+                continue
+            wid = w_snap.id
+            entry = workers_map.setdefault(
+                wid,
+                {
+                    "uid": wid,
+                    "email": w.get("email", ""),
+                    "displayName": w.get("displayName") or str(w.get("email", "")).split("@", 1)[0],
+                    "farmIds": [],
+                    "plotAssignments": {},
+                    "pendingTasksCount": 0,
+                    "resolvedTasksCount": 0,
+                },
+            )
+            if farm_id not in entry["farmIds"]:
+                entry["farmIds"].append(farm_id)
+            entry["plotAssignments"][farm_id] = (w.get("plotAssignments") or {}).get(farm_id, [])
+
+    for wid, entry in workers_map.items():
+        counts = tasks_by_worker.get(wid, {"pending": 0, "resolved": 0})
+        entry["pendingTasksCount"] = counts["pending"]
+        entry["resolvedTasksCount"] = counts["resolved"]
+
+    recent_measurements.sort(
+        key=lambda item: (str(item.get("date", "")), str(item.get("createdAt", ""))),
+        reverse=True,
+    )
+    tasks.sort(key=lambda item: str(item.get("updatedAt", "")), reverse=True)
+
+    return {
+        "farms": farms,
+        "activeAlerts": active_alerts,
+        "workers": sorted(workers_map.values(), key=lambda w: str(w["displayName"]).casefold()),
+        "tasks": tasks,
+        "measurementsByPlot": measurements_by_plot,
+        "recentMeasurements": recent_measurements[:20],
+    }
 
 
 if __name__ == "__main__":

@@ -18,15 +18,17 @@
           </div>
 
           <nav class="hidden md:flex items-center space-x-1 lg:space-x-2">
-            <button
-              v-for="nav in navItems"
-              :key="nav.id"
-              @click="scrollToSection(nav.id)"
-              class="px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>{{ nav.icon }}</span>
-              <span>{{ nav.label }}</span>
-            </button>
+            <template v-if="!user">
+              <button
+                v-for="nav in navItems"
+                :key="nav.id"
+                @click="scrollToSection(nav.id)"
+                class="px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>{{ nav.icon }}</span>
+                <span>{{ nav.label }}</span>
+              </button>
+            </template>
 
             <!-- Sección de parcelas en el header para usuarios autenticados -->
             <NuxtLink
@@ -87,14 +89,16 @@
       </div>
 
       <div class="flex md:hidden border-t border-slate-100 overflow-x-auto py-2 px-4 gap-2 bg-slate-50">
-        <button
-          v-for="nav in navItems"
-          :key="nav.id"
-          @click="scrollToSection(nav.id)"
-          class="px-2.5 py-1 text-xs whitespace-nowrap rounded-md font-medium bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
-        >
-          {{ nav.icon }} {{ nav.label }}
-        </button>
+        <template v-if="!user">
+          <button
+            v-for="nav in navItems"
+            :key="nav.id"
+            @click="scrollToSection(nav.id)"
+            class="px-2.5 py-1 text-xs whitespace-nowrap rounded-md font-medium bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
+          >
+            {{ nav.icon }} {{ nav.label }}
+          </button>
+        </template>
         <NuxtLink
           v-if="user"
           to="/parcelas"
@@ -105,7 +109,15 @@
       </div>
     </header>
 
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16 sm:space-y-24">
+    <template v-if="user">
+      <ManagerDashboard v-if="role === 'Gerente'" />
+      <WorkerDashboard v-else-if="role === 'Trabajador'" />
+      <div v-else class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center text-sm text-slate-500">
+        Cargando tu espacio de trabajo...
+      </div>
+    </template>
+
+    <main v-else class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16 sm:space-y-24">
       <section id="hero" class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-950 text-white p-6 sm:p-10 lg:p-12 shadow-2xl">
         <div class="absolute -right-20 -top-20 w-96 h-96 rounded-full bg-emerald-500/20 blur-3xl pointer-events-none"></div>
         <div class="absolute right-1/4 -bottom-20 w-80 h-80 rounded-full bg-teal-400/15 blur-2xl pointer-events-none"></div>

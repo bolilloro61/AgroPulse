@@ -582,6 +582,26 @@
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
               />
             </div>
+
+            <div v-if="role === 'Trabajador'" class="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+              <p class="text-xs font-bold text-emerald-900">Tareas pendientes de esta parcela</p>
+              <p v-if="cargandoTareas" class="text-xs text-slate-500">Cargando tareas asignadas...</p>
+              <p v-else-if="errorTareas" role="alert" class="text-xs text-red-700">{{ errorTareas }}</p>
+              <p v-else-if="tareasPendientesParcela.length === 0" class="text-xs text-slate-600">No tienes tareas pendientes asignadas en esta parcela.</p>
+              <label
+                v-for="task in tareasPendientesParcela"
+                :key="task.id"
+                class="flex items-start gap-2 rounded-lg bg-white/80 p-2 text-xs text-slate-700"
+              >
+                <input
+                  v-model="tareasMarcadasParaCompletar"
+                  type="checkbox"
+                  :value="task.id"
+                  class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span><strong>Solucionado:</strong> {{ task.title }} — {{ task.description }}</span>
+              </label>
+            </div>
           </div>
 
           <!-- Diagnóstico en Tiempo Real Calculado para este Cultivo -->
@@ -826,7 +846,8 @@ import {
   type Farm,
   type Measurement,
   type Plot,
-  type RecommendationResult
+  type RecommendationResult,
+  type TaskItem
 } from '~/composables/useRecommendation'
 
 definePageMeta({
@@ -848,7 +869,8 @@ const {
   deleteMeasurement: apiDeleteMeasurement,
   updateMeasurement: apiUpdateMeasurement,
   updatePlot: apiUpdatePlot,
-  deletePlot: apiDeletePlot
+  deletePlot: apiDeletePlot,
+  getWorkerDashboard
 } = useRecommendation()
 
 const farm = ref<Farm | null>(null)
@@ -856,6 +878,10 @@ const plot = ref<Plot | null>(null)
 const cultivos = ref<CropOption[]>([])
 const mediciones = ref<Measurement[]>([])
 const errorMediciones = ref('')
+const errorTareas = ref('')
+const cargandoTareas = ref(false)
+const tareasPendientesParcela = ref<TaskItem[]>([])
+const tareasMarcadasParaCompletar = ref<string[]>([])
 const mensajeExito = ref('')
 
 const mostrarModalNuevaMedicion = ref(false)
@@ -1102,6 +1128,29 @@ const cargarMediciones = async () => {
   }
 }
 
+const cargarTareasPendientes = async () => {
+  if (role.value !== 'Trabajador') return
+  cargandoTareas.value = true
+  errorTareas.value = ''
+  try {
+    const dashboard = await getWorkerDashboard()
+    tareasPendientesParcela.value = dashboard.tasks.filter(task =>
+      task.status === 'pending' &&
+      task.farmId === farmId.value &&
+      task.plotId === plotId.value
+    )
+    const tareasDisponibles = new Set(tareasPendientesParcela.value.map(task => task.id))
+    tareasMarcadasParaCompletar.value = tareasMarcadasParaCompletar.value.filter(
+      taskId => tareasDisponibles.has(taskId)
+    )
+  } catch (err) {
+    console.error('Error al cargar tareas asignadas:', err)
+    errorTareas.value = 'No se pudieron cargar las tareas asignadas.'
+  } finally {
+    cargandoTareas.value = false
+  }
+}
+
 // Última Medición
 const ultimaMedicion = computed(() => {
   return mediciones.value.length > 0 ? mediciones.value[0] : null
@@ -1285,7 +1334,10 @@ const guardarMedicion = async () => {
       humidity,
       temperature,
       situation: nuevaMedicion.value.situation,
-      notes: nuevaMedicion.value.notes || ''
+      notes: nuevaMedicion.value.notes || '',
+      ...(role.value === 'Trabajador'
+        ? { completeTaskIds: tareasMarcadasParaCompletar.value }
+        : {})
     })
 
     // Reset formulario
@@ -1298,6 +1350,7 @@ const guardarMedicion = async () => {
     }
     mostrarModalNuevaMedicion.value = false
     await cargarMediciones()
+    await cargarTareasPendientes()
     mensajeExito.value = 'Información guardada correctamente.'
   } catch (err) {
     console.error('Error al guardar medición:', err)
@@ -1520,6 +1573,7 @@ onMounted(() => {
     await cargarDatosFinca()
     if (farm.value && plot.value) {
       await cargarMediciones()
+      await cargarTareasPendientes()
       await actualizarPreview()
     }
   }
