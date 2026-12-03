@@ -1,191 +1,127 @@
-# AgroPulse - Monitoreo y Recomendaciones Agronómicas
+# AgroPulse
 
-Plataforma web full-stack para el monitoreo de parcelas agrícolas y el análisis de parámetros ambientales (humedad del suelo, temperatura, etc.), orientada a la detección oportuna de anomalías y la generación de recomendaciones transparentes de riego e inspección mediante un motor basado en reglas y tendencias.
+Aplicación web para administrar fincas y parcelas, registrar mediciones ambientales y generar recomendaciones agronómicas explicables a partir de umbrales por cultivo. El proyecto está desarrollado como MVP académico y no controla sensores ni equipos de riego reales.
 
----
+## Alcance implementado
 
-## 1. Problema
+- Registro e inicio de sesión con Firebase Authentication.
+- Perfiles `Gerente` y `Trabajador`, con permisos verificados por la API.
+- Administración de fincas, parcelas, cultivos y asignación de parcelas a trabajadores.
+- Captura, consulta, edición y eliminación autorizada de mediciones de humedad y temperatura.
+- Importación CSV de parcelas y mediciones desde la interfaz web.
+- Recomendaciones basadas en reglas y rangos por cultivo, con explicación del disparador.
+- Resumen visual e histórico de mediciones por parcela.
 
-En la gestión agrícola moderna, la falta de monitoreo continuo y sistematizado sobre las condiciones ambientales de los cultivos suele derivar en un uso ineficiente del agua, estrés hídrico en las plantas o pérdidas por variaciones bruscas de temperatura. Los productores y técnicos supervisores carecen frecuentemente de una herramienta centralizada que les permita visualizar tendencias históricas, parametrizar los rangos óptimos para sus cultivos y recibir alertas operativas con recomendaciones claras que fundamenten la toma de decisiones sin depender de cajas negras o automatizaciones a ciegas.
+El catálogo de cultivos incluye tomate Saladette, maíz, aguacate Hass, vid y chile jalapeño. Los umbrales son datos demostrativos y deben revisarse con personal agronómico antes de usarse para decisiones de campo.
 
----
+## Estado y alcance académico
 
-## 2. Objetivo
+Los nombres de rol implementados son `Gerente` y `Trabajador`; no son exactamente los nombres `Productor` y `Técnico supervisor` de la guía académica. La recomendación de la API evalúa umbrales y situación por medición. El dashboard complementa esa evaluación con un resumen histórico determinista: promedio de estados, tendencia entre lecturas y detección de variaciones bruscas.
 
-Desarrollar una aplicación web full-stack con arquitectura desacoplada y persistencia en Firebase Cloud Firestore que permita a productores y técnicos supervisores registrar, consultar y analizar parámetros ambientales por finca y parcela, ofreciendo un motor de sugerencias basado en reglas y tendencias que emita recomendaciones explicables sobre el manejo de riego e inspección de cultivos.
+Las alertas y tareas se guardan en Firestore. El gerente puede asignar una alerta activa a un trabajador; el trabajador registra mediciones y confirma la tarea al completar una medición. La alerta se resuelve cuando una medición produce una recomendación óptima; la tarea requiere confirmación explícita. Consulta el [manual](docs/manual.md) para conocer esta diferencia.
 
----
+No se declara aquí una URL pública de frontend o API. La publicación y las credenciales de demostración dependen de configurar los proyectos Firebase y hosting del equipo; no se incluyen usuarios ni contraseñas de prueba ficticios.
 
-## 3. Alcance del MVP (Producto Mínimo Viable)
+## Arquitectura
 
-El MVP abarca las capacidades acordadas para cumplir con las tres entregas del proyecto:
+| Componente | Tecnología | Responsabilidad |
+| --- | --- | --- |
+| Web | Nuxt, Vue, Tailwind CSS | Interfaz, autenticación de usuario, formularios, importación CSV y gráficas |
+| API | Python, FastAPI, Pydantic | Validación, autorización, recomendaciones y acceso a Firestore |
+| Identidad | Firebase Authentication | Registro, inicio de sesión y tokens ID |
+| Persistencia | Firebase Cloud Firestore | Perfiles, catálogo, fincas, códigos de vinculación, mediciones, alertas y tareas |
 
-* **Gestión de Entidades y Parámetros:** Administrar fincas, parcelas, tipos de cultivo y sus rangos ambientales esperados (humedad y temperatura).
-* **Captura e Importación de Mediciones:** Registro manual de lecturas ambientales e importación masiva vía archivos `.csv` con validación estricta en servidor.
-* **Autenticación y Control de Acceso (RBAC):** Inicio de sesión y asignación de permisos diferenciados para dos roles (Productor y Técnico Supervisor) utilizando Firebase Authentication.
-* **Monitoreo y Ciclo de Alertas:** Visualización de series históricas mediante gráficas, detección automática de lecturas fuera de rango o variaciones bruscas, y gestión del ciclo de vida de alertas (marcar como atendida agregando observaciones).
-* **Motor de Recomendaciones (Componente Innovador):** Algoritmo explicable en Python que evalúa reglas de cultivo y tendencias recientes para sugerir acciones de riego o inspección, justificando explícitamente cuál fue la medición o condición que disparó el mensaje.
-* **Pruebas y Despliegue:** Mínimo de 10 pruebas automatizadas aprobadas y despliegue del frontend y API en plataformas de hosting en la nube.
+El navegador usa Firebase Authentication, pero accede a los datos de negocio mediante la API. La API verifica el token ID de Firebase y usa Firebase Admin para Firestore. Las reglas de Firestore deniegan el acceso directo desde clientes.
 
----
+Más detalle:
 
-## 4. Parámetros Agronómicos y Reglas del Motor de Recomendaciones
+- [Arquitectura y ejecución reproducible](docs/arquitectura.md)
+- [Referencia HTTP de la API](docs/api.md)
+- [Esquema de Firestore](docs/esquema-firestore.md)
+- [Manual básico](docs/manual.md)
+- [Formato y ejemplos CSV](docs/formato-csv.md)
 
-Para garantizar la precisión de las alertas y la justificación explicable de las recomendaciones, el sistema parametriza umbrales biológicos y edafoclimáticos por especie cultivada.
+## Requisitos
 
-### 4.1. Sensibilidad Crítica: ¿Puede el Tomate Saladette sobrevivir a 0 °C?
+- Node.js `22.21+` o una versión compatible con Nuxt instalada.
+- Python `3.10+`.
+- Un proyecto Firebase con Authentication (proveedor correo/contraseña) y Cloud Firestore habilitados.
+- Una identidad de Firebase Admin para la API; usa ADC o una cuenta de servicio local protegida.
 
-**No.** El tomate Saladette (*Solanum lycopersicum*) es una solanácea de clima templado-cálido sumamente vulnerable a las bajas temperaturas:
+## Configuración y ejecución local (Windows / PowerShell)
 
-* **Por debajo de 12 °C (Estrés por frío / *Chilling injury*):** Se detiene la fotosíntesis, el transporte de savia y la absorción de fósforo; ocurre aborto de flores y se frena el cuajado de frutos.
-* **Por debajo de 2 °C y en torno a 0 °C (Congelamiento letal / *Freezing injury*):** Se cristaliza el agua en los espacios intercelulares, provocando la lisis celular, colapso vascular, necrosis foliar y la **muerte irreversible de la planta**.
-* **Acción requerida a 0 °C:** El motor clasifica esta condición como **Emergencia por Helada**, ordenando la activación urgente de sistemas activos de defensa térmica (riego por aspersión térmica antihelada, calefactores de combustión o ventiladores de inversión térmica) y cubiertas protectoras.
+Desde la raíz del repositorio:
 
----
+1. Configura los entornos:
 
-### 4.2. Matriz de Rangos Agronómicos por Cultivo
+   ```powershell
+   Copy-Item .env.example apps/web/.env
+   Copy-Item apps/api/.env.example apps/api/.env
+   ```
 
-| Cultivo | Temp. Letal / Helada | Temp. Mín. Vegetativa | Temp. Óptima (Día / Noche) | Temp. Máx. Crítica (Estrés) | Humedad Suelo Óptima | Humedad Mín. (Estrés Hídrico) | Humedad Máx. (Saturación) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Tomate Saladette** | $\le 2^\circ\text{C}$ (Letal a $0^\circ\text{C}$) | $12^\circ\text{C}$ | $18^\circ\text{C} - 27^\circ\text{C}$ | $\ge 32^\circ\text{C}$ | $60\% - 80\%$ | $< 45\%$ | $> 80\%$ (Riesgo *Phytophthora*) |
-| **Maíz Grano** | $\le 0^\circ\text{C}$ | $10^\circ\text{C}$ | $20^\circ\text{C} - 30^\circ\text{C}$ | $\ge 35^\circ\text{C}$ | $50\% - 70\%$ | $< 35\%$ | $> 75\%$ (Asfixia radicular) |
-| **Aguacate Hass** | $\le 0^\circ\text{C}$ (Daño en brotes a $1^\circ\text{C}$) | $10^\circ\text{C}$ | $15^\circ\text{C} - 26^\circ\text{C}$ | $\ge 32^\circ\text{C}$ | $55\% - 75\%$ | $< 40\%$ | $> 80\%$ (Extrema susceptibilidad a hongos) |
-| **Vid / Uva** | $\le -1^\circ\text{C}$ (En brotación) | $10^\circ\text{C}$ | $16^\circ\text{C} - 28^\circ\text{C}$ | $\ge 35^\circ\text{C}$ | $40\% - 65\%$ | $< 25\%$ | $> 70\%$ (Sensible a mildiú y oídio) |
+   Completa las variables `NUXT_PUBLIC_FIREBASE_*` y `NUXT_PUBLIC_API_BASE_URL` en `apps/web/.env`. En `apps/api/.env`, configura `FRONTEND_ORIGINS` y las credenciales si no usarás ADC. Las variables `NUXT_PUBLIC_*` son configuración cliente pública, no claves privadas.
 
----
+2. Instala y ejecuta la API:
 
-### 4.3. Jerarquía de Evaluación y Explicabilidad del Motor
+   ```powershell
+   py -3 -m venv apps/api/.venv
+   & apps/api/.venv/Scripts/python.exe -m pip install -r apps/api/requirements.txt
+   Set-Location apps/api
+   .\.venv\Scripts\python.exe main.py
+   ```
 
-El motor algorítmico evalúa las condiciones bajo la siguiente prioridad agronómica para generar recomendaciones transparentes:
+   La API queda en `http://localhost:8000`; su documentación interactiva está en `http://localhost:8000/docs`.
 
-1. **Emergencia por Helada ($T \le T_{\text{letal}}$):** Disparo de máxima prioridad. Alerta destructiva; exige protección activa inmediata contra el congelamiento tisular.
-2. **Estrés Térmico por Frío ($T < T_{\text{mín\_opt}}$):** Advertencia de letargo vegetativo. Recomienda suspender riegos nocturnos fríos.
-3. **Golpe de Calor ($T \ge T_{\text{máx\_crit}}$ o alza térmica rápida):** Riesgo de quemaduras y aborto reproductivo. Recomienda micropulverización o riego de alivio térmico vespertino.
-4. **Estrés Hídrico Crítico ($H < H_{\text{mín\_opt}} - 15\%$ o caída brusca):** Sequía en la zona de raíces activas. Exige activación inmediata de riego por goteo con duración calculada.
-5. **Déficit Hídrico Moderado ($H < H_{\text{mín\_opt}}$):** Programación preventiva de turno de riego antes de entrar en punto de marchitez temporal.
-6. **Sobresaturación ($H > H_{\text{máx\_opt}}$):** Peligro de asfixia radicular y enfermedades fúngicas. Exige suspensión de riego y verificación de drenajes.
-7. **Condición Óptima:** Notificación de estabilidad sin necesidad de intervenciones manuales ni consumo innecesario de agua.
+3. En una segunda terminal, instala y ejecuta la web:
 
----
+   ```powershell
+   Set-Location apps/web
+   npm ci
+   npm run dev
+   ```
 
-## 5. Tecnologías Elegidas
+   Abre `http://localhost:3000`.
 
-* **Frontend:** Nuxt (Vue.js) + Tailwind CSS (Componentes reactivos, formularios con validación y gráficas de series temporales).
-* **Backend:** Python (FastAPI / Flask) (API HTTP/REST para procesamiento de reglas, validaciones de backend e integración con servicios).
-* **Persistencia:** Firebase Cloud Firestore (Colecciones principales: `users`, `farms`, `plots`, `crops`, `measurements`, `alerts`, `recommendations`).
-* **Autenticación:** Firebase Authentication.
-* **Control de Versiones:** Git y GitHub (Flujo de ramas `feature/*` -> `develop` -> `main`, Pull Requests y etiquetas por revisión).
+4. Carga el catálogo inicial en Firestore, si aún no existe. Configura `GOOGLE_APPLICATION_CREDENTIALS` con una ruta local protegida al JSON de servicio y ejecuta desde la raíz:
 
----
+   ```powershell
+   $env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\ruta\protegida\firebase-admin.json'
+   & apps/api/.venv/Scripts/python.exe scripts/seed_crops.py
+   Remove-Item Env:GOOGLE_APPLICATION_CREDENTIALS
+   ```
 
-## 6. Integrantes y Matriz de Responsabilidades
+   No subas el archivo de cuenta de servicio al repositorio ni lo copies al frontend.
 
-El proyecto es desarrollado colaborativamente por dos integrantes. Ambos participan de forma transversal en el desarrollo Full-Stack, repartiendo la responsabilidad de los módulos en cada revisión:
+## Verificación
 
-| Integrante | Enfosis en el Proyecto | Modulos Asignados (Ciclo Completo) |
-| :--- | :--- | :--- |
-| **Rogelio** | Frontend, Auth & Core Dev | Módulo de Autenticación (Firebase Auth), Gestión de Fincas y Parcelas, Cargador Frontend CSV, Visualizaciones Gráficas, Dashboard Consolidado de Finca y Despliegue Frontend. |
-| **Tzaphquiel** | Backend, Data & Algoritmos | Historias de Usuario, Dashboard de Bienvenida, Formulario e Historial de Mediciones, Backend API Importador CSV, Motor de Alertas & Recomendaciones Explicables (Python) y Pruebas Automatizadas. |
-
----
-
-## 7. Calendario de Entregas y Entregables (Roadmap)
-
-### 📌 R1: Arquitectura y Primera Operación (19 de Noviembre de 2026)
-* **Documentación:** `README.md` base, al menos 5 historias de usuario, diagrama de componentes y modelo de Firestore.
-* **Diseño UI:** Wireframes / prototipos navegables de 4 pantallas clave.
-* **Funcionalidad Ejecutable:** Registro/Login con Firebase Auth, primer rol activo, CRUD inicial de fincas/parcelas y formulario con consulta persistente en Firestore.
-* **GitHub:** Tag `revision-1-2026-11-19` y reporte de evidencias en `docs/revisiones/R1.md`.
-
-### 📌 R2: Flujo Principal e Innovación Inicial (26 de Noviembre de 2026)
-* **Funcionalidad Core:** Permisos efectivos para 2 roles (Productor y Técnico Supervisor), importador de datos CSV validado en API backend.
-* **Visualización y Alertas:** Gráficas de series históricas, motor de alertas persistentes al detectar umbrales sobrepasados y flujo de atención de alertas con observaciones.
-* **Componente Innovador:** Primera versión del motor de recomendaciones agronómicas explicables en Python.
-* **Calidad y GitHub:** Documentación de API, primeras 5 pruebas automatizadas aprobadas, tag `revision-2-2026-11-26` y reporte en `docs/revisiones/R2.md`.
-
-### 📌 R3: MVP Publicado y Demostración Final (03 de Diciembre de 2026)
-* **Funcionalidad Final:** Motor de sugerencias completo, dashboard general consolidado por finca y ciclo End-to-End funcional.
-* **Pruebas y Seguridad:** Suite completa de 10+ pruebas automatizadas aprobadas y reglas de seguridad de Firestore configuradas (`firebase/firestore.rules`).
-* **Despliegue Público:** Frontend y API desplegados en la nube con URLs de acceso público y datos de prueba ficticios.
-* **GitHub:** Tag `revision-3-2026-12-03`, manual de uso en `docs/manual.md` y reporte final en `docs/revisiones/R3.md`.
-
----
-
-## 8. Estructura del Repositorio
-
-```text
-agropulse/
-├── apps/
-│   ├── web/               # Cliente Frontend en Nuxt (Vue.js)
-│   └── api/               # Servidor Backend API en Python (FastAPI/Flask)
-├── firebase/              # Reglas de seguridad e índices de Firestore (firestore.rules)
-├── docs/
-│   ├── arquitectura.md    # Diagrama de componentes y modelo de base de datos
-│   ├── manual.md          # Guía de usuario e importación de datos
-│   └── revisiones/        # Evidencias por entrega (R1.md, R2.md, R3.md)
-├── tests/                 # Suite de pruebas automatizadas en Python
-├── evidencias/            # Capturas de pantalla y demostraciones en video
-├── .env.example           # Plantilla de variables de entorno (sin secretos)
-└── README.md              # Documentación principal del proyecto
-```
-
----
-
-## 9. Instrucciones de Configuración y Ejecución Local
-
-### Prerrequisitos
-* Node.js v18+ (para el frontend en Nuxt)
-* Python 3.10+ (para la API en Python)
-* Cuenta en Firebase con un proyecto activo de Cloud Firestore
-
-### 1. Clonar el repositorio
-```bash
-git clone https://github.com/usuario/agropulse.git
-cd agropulse
-```
-
-### 2. Configuración de Variables de Entorno
-Copiar el archivo `.env.example` tanto en la carpeta web como en la api:
-```bash
-cp .env.example apps/web/.env
-cp .env.example apps/api/.env
-```
-*Completar las llaves públicas de Firebase en `apps/web/.env` y la configuración de servicio backend en `apps/api/.env`.*
-
-### 3. Ejecutar el Backend (Python)
-```bash
-cd apps/api
-python -m venv venv
-source venv/bin/activate  # En Windows: venv\Scripts\activate
-pip install -r requirements.txt
-python main.py
-```
-
-### 4. Ejecutar el Frontend (Nuxt)
-```bash
-cd apps/web
-npm install
-npm run dev
-```
-
-### Cargar el catálogo inicial de cultivos
-El script carga en Firestore la colección `crops` con los cinco cultivos y sus umbrales ambientales. Coloca una clave de cuenta de servicio con permisos de escritura en `firebase/serviceAccountKey.json` (archivo ignorado por Git), o configura `GOOGLE_APPLICATION_CREDENTIALS` con la ruta de la clave. Desde la raíz del repositorio, en PowerShell:
+Desde la raíz:
 
 ```powershell
-python -m pip install -r apps/api/requirements.txt
-$env:GOOGLE_APPLICATION_CREDENTIALS = (Resolve-Path .\firebase\serviceAccountKey.json).Path
-python .\scripts\seed_crops.py
+Set-Location apps/api
+.\.venv\Scripts\python.exe -m unittest test_recommendations.py
+Set-Location ..\web
+npm run build
 ```
 
-No agregues la clave al repositorio ni la compartas; al terminar, elimina la variable de la sesión con `Remove-Item Env:GOOGLE_APPLICATION_CREDENTIALS`.
+Consulta [arquitectura y ejecución reproducible](docs/arquitectura.md) para configuración de Firebase, reglas, permisos y notas de despliegue. Los resultados locales no sustituyen una prueba de integración contra un proyecto Firebase real.
 
----
+## Seguridad y datos
 
-## 10. Cuentas de Prueba Ficticias (Entorno de Demostración)
+- No guardes contraseñas, claves privadas ni archivos `.env` en Git.
+- El `.env.example` contiene nombres de variables, no secretos.
+- La cuenta de servicio de Firebase Admin tiene acceso privilegiado: limita sus permisos y guárdala fuera del repositorio.
+- Eliminar una finca desde la aplicación también elimina sus mediciones y desvincula trabajadores; confirma antes de hacerlo.
+- Las recomendaciones son orientativas, explicables y no sustituyen la valoración agronómica.
 
-| Rol | Correo Electrónico | Contraseña | Descripción |
-| :--- | :--- | :--- | :--- |
-| **Gerente** | `productor@agropulse.test` | `Productor123!` | Acceso a registro manual de mediciones, vista de parcelas y recepción de alertas. |
-| **Gerente** | `admin@agropulse.test` | `admin` | Acceso a parametrización de rangos, atención de alertas y recomendaciones del motor. |
+## Estructura principal
 
----
+```text
+apps/
+  api/                 # API FastAPI y pruebas
+  web/                 # Aplicación Nuxt
+docs/                  # Manual, arquitectura, API y esquema de Firestore
+evidencias/            # Capturas y CSV de demostración
+firebase.json
+firestore.rules
+scripts/seed_crops.py  # Carga inicial del catálogo de cultivos
+```

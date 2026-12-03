@@ -18,15 +18,17 @@
           </div>
 
           <nav class="hidden md:flex items-center space-x-1 lg:space-x-2">
-            <button
-              v-for="nav in navItems"
-              :key="nav.id"
-              @click="scrollToSection(nav.id)"
-              class="px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>{{ nav.icon }}</span>
-              <span>{{ nav.label }}</span>
-            </button>
+            <template v-if="!user">
+              <button
+                v-for="nav in navItems"
+                :key="nav.id"
+                @click="scrollToSection(nav.id)"
+                class="px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>{{ nav.icon }}</span>
+                <span>{{ nav.label }}</span>
+              </button>
+            </template>
 
             <!-- Sección de parcelas en el header para usuarios autenticados -->
             <NuxtLink
@@ -63,6 +65,19 @@
               </div>
 
               <button
+                @click="showAlertsModal = true"
+                class="px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 transition-all flex items-center gap-1.5 cursor-pointer"
+                v-if="hasActiveAlerts"
+              >
+                <span class="relative">
+                  <span class="text-lg">🔔</span>
+                  <span class="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
+                    {{ alerts.length }}
+                  </span>
+                </span>
+              </button>
+
+              <button
                 @click="logout"
                 class="px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 hover:text-red-600 hover:bg-red-50 border border-slate-200 transition-all cursor-pointer"
               >
@@ -74,14 +89,16 @@
       </div>
 
       <div class="flex md:hidden border-t border-slate-100 overflow-x-auto py-2 px-4 gap-2 bg-slate-50">
-        <button
-          v-for="nav in navItems"
-          :key="nav.id"
-          @click="scrollToSection(nav.id)"
-          class="px-2.5 py-1 text-xs whitespace-nowrap rounded-md font-medium bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
-        >
-          {{ nav.icon }} {{ nav.label }}
-        </button>
+        <template v-if="!user">
+          <button
+            v-for="nav in navItems"
+            :key="nav.id"
+            @click="scrollToSection(nav.id)"
+            class="px-2.5 py-1 text-xs whitespace-nowrap rounded-md font-medium bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
+          >
+            {{ nav.icon }} {{ nav.label }}
+          </button>
+        </template>
         <NuxtLink
           v-if="user"
           to="/parcelas"
@@ -92,7 +109,15 @@
       </div>
     </header>
 
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16 sm:space-y-24">
+    <template v-if="user">
+      <ManagerDashboard v-if="role === 'Gerente'" />
+      <WorkerDashboard v-else-if="role === 'Trabajador'" />
+      <div v-else class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center text-sm text-slate-500">
+        Cargando tu espacio de trabajo...
+      </div>
+    </template>
+
+    <main v-else class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16 sm:space-y-24">
       <section id="hero" class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-950 text-white p-6 sm:p-10 lg:p-12 shadow-2xl">
         <div class="absolute -right-20 -top-20 w-96 h-96 rounded-full bg-emerald-500/20 blur-3xl pointer-events-none"></div>
         <div class="absolute right-1/4 -bottom-20 w-80 h-80 rounded-full bg-teal-400/15 blur-2xl pointer-events-none"></div>
@@ -490,6 +515,76 @@
         </div>
       </div>
     </footer>
+
+    <div v-if="showAlertsModal" class="fixed inset-0 z-50 overflow-y-auto">
+      <div class="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:p-4 sm:p-left">
+        <div class="fixed inset-0 bg-black/50 transition-opacity" @click="showAlertsModal = false"></div>
+        <div class="inline-block w-full max-w-2xl transform overflow-hidden rounded-2xl bg-white text-left shadow-xl transition-all">
+          <div class="bg-emerald-50 px-6 py-4 border-b border-emerald-200">
+            <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <span class="text-2xl">🔔</span>
+              Alertas Activas
+            </h3>
+          </div>
+          <div class="px-6 py-4 max-h-96 overflow-y-auto">
+            <div v-if="alertsLoading" class="text-center py-8">
+              <span class="text-slate-500">Cargando alertas...</span>
+            </div>
+            <div v-else-if="alerts.length === 0" class="text-center py-8">
+              <p class="text-slate-500">No hay alertas activas en tus parcelas.</p>
+            </div>
+            <div v-else class="space-y-4">
+              <div
+                v-for="alert in alerts"
+                :key="alert.farmId + alert.plot.id"
+                class="border rounded-xl p-4 hover:shadow-sm transition-all"
+                :class="alert.averageStatus.status === 'risk' ? 'border-red-300 bg-red-50/50' : 'border-slate-200'"
+              >
+                <div class="flex items-start gap-3">
+                  <div class="flex-1">
+                    <div class="flex items-center gap-2 mb-1">
+                      <span class="font-bold text-slate-900">{{ alert.farmName }}</span>
+                      <span class="text-xs text-slate-500">•</span>
+                      <span class="text-xs font-medium text-slate-600">{{ alert.plot.name }}</span>
+                    </div>
+                    <div class="text-xs text-slate-500 mb-2">
+                      Cultivo: {{ alert.plot.cropId }}
+                    </div>
+                    <div class="flex items-center gap-2 mb-2">
+                      <span
+                        class="px-2 py-0.5 text-xs font-semibold rounded"
+                        :class="alertBadgeClass(alert.recommendation.tipo)"
+                      >
+                        {{ alert.recommendation.nivel }}
+                      </span>
+                      <span
+                        class="px-2 py-0.5 text-xs font-semibold rounded"
+                        :class="[alert.averageStatus.claseEstado, alert.averageStatus.claseTexto]"
+                      >
+                        {{ alert.averageStatus.icono }} Promedio: {{ alert.averageStatus.estado }}
+                      </span>
+                    </div>
+                    <p class="text-xs text-slate-600 mb-2">
+                      {{ alert.averageStatus.tendencia }}. {{ alert.averageStatus.consejo }}
+                    </p>
+                    <p class="text-sm text-slate-700 mb-1 font-medium">{{ alert.recommendation.accion }}</p>
+                    <p class="text-xs text-slate-600">{{ alert.recommendation.explicacion }}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="bg-gray-50 px-6 py-4 border-t border-gray-200 rounded-b-2xl flex justify-end gap-3">
+            <button
+              @click="showAlertsModal = false"
+              class="px-4 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -497,9 +592,23 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAuth } from '~/composables/useAuth'
 import { useRecommendation, type CropOption, type RecommendationResult } from '~/composables/useRecommendation'
+import { useAlerts } from '~/composables/useAlerts'
 
 const { user, role, logout } = useAuth()
 const { getCrops, evaluateMeasurement } = useRecommendation()
+const { alerts, hasActiveAlerts, fetchFarmsAndCheckAlerts, loading: alertsLoading } = useAlerts()
+
+const showAlertsModal = ref(false)
+
+const alertBadgeClass = (tipo: string) => {
+  const classes: Record<string, string> = {
+    helada: 'bg-indigo-100 text-indigo-800 border border-indigo-200',
+    advertencia: 'bg-amber-100 text-amber-800 border border-amber-200',
+    critico: 'bg-red-100 text-red-800 border border-red-200',
+    precaucion: 'bg-yellow-100 text-yellow-800 border border-yellow-200'
+  }
+  return classes[tipo] || 'bg-gray-100 text-gray-800 border border-gray-200'
+}
 
 const navItems = [
   { id: 'proposito', label: 'Propósito', icon: '🎯' },
@@ -660,6 +769,18 @@ onMounted(async () => {
   } catch (error) {
     console.error('Error al cargar cultivos desde el backend:', error)
     errorCalculadora.value = 'No se pudo cargar el catálogo. Comprueba que el backend y Firebase estén configurados.'
+  }
+
+  if (user.value) {
+    await fetchFarmsAndCheckAlerts()
+  }
+})
+
+watch(user, async (newUser) => {
+  if (newUser) {
+    await fetchFarmsAndCheckAlerts()
+  } else {
+    alerts.value = []
   }
 })
 
