@@ -418,6 +418,9 @@ class DashboardAlertTaskTests(unittest.TestCase):
                 self.assertEqual(assign_res.json()["task"]["status"], "pending")
                 task_id = assign_res.json()["task"]["id"]
 
+                forbidden_worker_dashboard = client.get("/api/dashboard/worker")
+                self.assertEqual(forbidden_worker_dashboard.status_code, 403)
+
                 db.collection("alerts").document("unassigned-alert").set(
                     {
                         "farmId": "farm-1",
@@ -426,6 +429,8 @@ class DashboardAlertTaskTests(unittest.TestCase):
                         "assignedWorkerId": None,
                     }
                 )
+                app.dependency_overrides[get_current_user_id] = lambda: "worker-1"
+                app.dependency_overrides[get_current_user_role] = lambda: "Trabajador"
                 worker_dash = client.get("/api/dashboard/worker")
                 self.assertEqual(worker_dash.status_code, 200)
                 self.assertEqual(

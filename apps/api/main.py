@@ -1378,6 +1378,11 @@ def get_worker_dashboard(
     role: str = Depends(get_current_user_role),
     db: Any = Depends(get_firestore),
 ) -> dict[str, Any]:
+    if role != "Trabajador":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Este dashboard está disponible solo para trabajadores.",
+        )
     profile = _get_user_profile(db, user_id)
     farm_ids = profile.get("farmIds", [])
     assignments = profile.get("plotAssignments", {})

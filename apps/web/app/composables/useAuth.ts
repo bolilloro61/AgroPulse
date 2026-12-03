@@ -51,10 +51,7 @@ export const useAuth = () => {
 
   const login = async (email: string, password: string) => {
     if (!$auth) throw new Error('Firebase Auth no está disponible')
-    const normalizedPassword = (email.trim().toLowerCase() === 'admin@agropulse.test' && password === 'admin')
-      ? 'admin123'
-      : password
-    const credential = await signInWithEmailAndPassword($auth, email.trim(), normalizedPassword)
+    const credential = await signInWithEmailAndPassword($auth, email.trim(), password)
     try {
       const profile = await fetchUserProfile(credential.user)
       user.value = credential.user
